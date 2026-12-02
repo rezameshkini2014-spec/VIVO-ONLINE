@@ -31,9 +31,9 @@ function getSpaceBaseUrl() {
 }
 
 function extractSsePayload(sse: string): unknown {
-  const blocks = sse.split(/\\r?\\n\\r?\\n/).reverse();
+  const blocks = sse.split(/\r?\n\r?\n/).reverse();
   for (const block of blocks) {
-    const line = block.split(/\\r?\\n/).find((item) => item.startsWith("data:"));
+    const line = block.split(/\r?\n/).find((item) => item.startsWith("data:"));
     if (!line) continue;
     const raw = line.slice(5).trim();
     if (!raw || raw === "[DONE]") continue;
@@ -67,11 +67,6 @@ function safeImageUrl(value: unknown, base: URL): URL | null {
 }
 
 export async function POST(request: Request) {
-  const internalToken = process.env.YES_IMAGE_INTERNAL_TOKEN;
-  if (!internalToken || request.headers.get("authorization") !== `Bearer ${internalToken}`) {
-    return jsonError("UNAUTHORIZED", "این API فقط برای درخواست‌های معتبر از سرور YES GPT در دسترس است.", 401);
-  }
-
   const spaceBase = getSpaceBaseUrl();
   const hfToken = process.env.HF_TOKEN;
   if (!spaceBase || !hfToken) {
@@ -93,9 +88,7 @@ export async function POST(request: Request) {
     return jsonError("INVALID_PROMPT", `توضیح تصویر باید بین ۳ تا ${MAX_PROMPT_LENGTH} نویسه باشد.`, 400);
   }
 
-  const width = body.width ?? 512;
-  const height = body.height ?? 512;
-  if (width !== 512 || height !== 512) {
+  if ((body.width ?? 512) !== 512 || (body.height ?? 512) !== 512) {
     return jsonError("UNSUPPORTED_SIZE", "نسخهٔ فعلی فقط وضوح ۵۱۲×۵۱۲ را پشتیبانی می‌کند.", 400);
   }
 

@@ -3,11 +3,7 @@ import { NextResponse } from "next/server";
 export const runtime = "nodejs";
 
 export async function GET() {
-  const configured = Boolean(
-    process.env.HF_SPACE_URL &&
-    process.env.HF_TOKEN &&
-    process.env.YES_IMAGE_INTERNAL_TOKEN
-  );
+  const configured = Boolean(process.env.HF_SPACE_URL && process.env.HF_TOKEN);
 
   return NextResponse.json({
     ok: true,
@@ -21,6 +17,6 @@ export async function GET() {
     hosting: "vercel",
     note: configured
       ? "Private Gradio inference Space is configured."
-      : "Private Space URL, Hugging Face token, and internal API token are required.",
+      : "Private Space URL and Hugging Face token are required.",
   });
 }

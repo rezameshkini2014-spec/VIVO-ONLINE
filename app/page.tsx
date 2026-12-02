@@ -26,6 +26,12 @@ export default function HomePage() {
       .catch(() => setStatus("وضعیت اتصال قابل دریافت نیست"));
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (imageUrl) URL.revokeObjectURL(imageUrl);
+    };
+  }, [imageUrl]);
+
   async function submitPrompt() {
     setStatus("");
     if (!health?.generationEnabled) {
@@ -102,7 +108,7 @@ export default function HomePage() {
             {busy ? "در حال تولید تصویر..." : "تولید تصویر"}
           </button>
           <p className="notice">مدل پایهٔ پیشنهادی: segmind/tiny-sd · وضوح: ۵۱۲×۵۱۲ · یک تصویر در هر درخواست.</p>
-          {status && <div className="result error" role="status">{status}</div>}
+          {status && <div className={status.includes("موفقیت") ? "result success" : "result error"} role="status">{status}</div>}
         </div>
         <div className="card">
           <h3>پیش‌نمایش خروجی</h3>

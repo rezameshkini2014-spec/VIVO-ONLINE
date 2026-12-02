@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "git": {
+    "deploymentEnabled": {
+      "work/yes-image-engine": false
+    }
+  },
+  "functions": {
+    "app/api/generate/route.ts": {
+      "maxDuration": 240
+    }
+  }
+}
