@@ -244,7 +244,9 @@ export async function POST(request: Request) {
     }
 
     const extension = contentType === "image/jpeg" ? "jpg" : contentType === "image/webp" ? "webp" : "png";
-    return new Response(imageBytes, {
+    const responseBuffer = new ArrayBuffer(imageBytes.byteLength);
+    new Uint8Array(responseBuffer).set(imageBytes);
+    return new Response(responseBuffer, {
       status: 200,
       headers: {
         "Content-Type": contentType,
