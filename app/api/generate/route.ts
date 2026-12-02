@@ -50,7 +50,7 @@ function getSpaceBaseUrl(): URL | null {
 }
 
 function extractSseResult(sse: string): SseResult | null {
-  const blocks = sse.split(/\r?\n\r?\n/);
+  const blocks = sse.split(/\r?\n\r?\n/).reverse();
   for (const block of blocks) {
     const lines = block.split(/\r?\n/);
     const eventLine = lines.find((line) => line.startsWith("event:"));
