@@ -31,7 +31,7 @@ pipe.to(DEVICE)
 
 def validate_prompt(prompt: str) -> str:
     """Validate a user prompt before it reaches the image model."""
-    cleaned = re.sub(r"\\s+", " ", (prompt or "")).strip()
+    cleaned = re.sub(r"\s+", " ", (prompt or "")).strip()
     if len(cleaned) < 3:
         raise gr.Error("توضیح تصویر خیلی کوتاه است.")
     if len(cleaned) > MAX_PROMPT_LENGTH:
