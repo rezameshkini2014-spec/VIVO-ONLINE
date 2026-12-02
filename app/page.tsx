@@ -1,32 +1,59 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
-type ApiResponse = { error?: string; message?: string };
+type Health = {
+  integrationConfigured: boolean;
+  generationEnabled: boolean;
+  note: string;
+};
 
 export default function HomePage() {
   const [prompt, setPrompt] = useState("");
   const [style, setStyle] = useState("natural");
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
+  const [status, setStatus] = useState("در حال بررسی اتصال...");
+  const [health, setHealth] = useState<Health | null>(null);
+  const [imageUrl, setImageUrl] = useState("");
+
+  useEffect(() => {
+    fetch("/api/health", { cache: "no-store" })
+      .then((response) => response.json())
+      .then((data: Health) => {
+        setHealth(data);
+        setStatus(data.integrationConfigured ? "اتصال پیکربندی شده" : "در انتظار اتصال موتور GPU");
+      })
+      .catch(() => setStatus("وضعیت اتصال قابل دریافت نیست"));
+  }, []);
 
   async function submitPrompt() {
-    setMessage("");
+    setStatus("");
+    if (!health?.generationEnabled) {
+      setStatus("موتور GPU هنوز به این پروژه متصل نشده است.");
+      return;
+    }
     if (prompt.trim().length < 3) {
-      setMessage("لطفاً توضیح تصویر را کامل‌تر بنویس.");
+      setStatus("لطفاً توضیح تصویر را کامل‌تر بنویس.");
       return;
     }
     setBusy(true);
+    setImageUrl("");
     try {
       const response = await fetch("/api/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: prompt.trim(), style, width: 512, height: 512 }),
       });
-      const data = (await response.json()) as ApiResponse;
-      setMessage(data.message ?? "مدل تولید تصویر هنوز متصل نشده است.");
+      if (!response.ok) {
+        const data = await response.json() as { message?: string };
+        setStatus(data.message ?? "درخواست تولید تصویر ناموفق بود.");
+        return;
+      }
+      const blob = await response.blob();
+      setImageUrl(URL.createObjectURL(blob));
+      setStatus("تصویر با موفقیت تولید شد.");
     } catch {
-      setMessage("ارتباط با موتور برقرار نشد. دوباره تلاش کن.");
+      setStatus("ارتباط با موتور برقرار نشد. دوباره تلاش کن.");
     } finally {
       setBusy(false);
     }
@@ -39,18 +66,16 @@ export default function HomePage() {
           <div className="logo">YES</div>
           <div>
             <h1>YES Image Engine</h1>
-            <p>موتور تصویر اختصاصی YES</p>
+            <p>موتور مستقل تولید تصویر YES</p>
           </div>
         </div>
-        <span className="status">در حال توسعه · تولید غیرفعال</span>
+        <span className="status">{health?.generationEnabled ? "موتور متصل" : "در انتظار اتصال"}</span>
       </header>
-
       <section className="hero">
         <div className="eyebrow">YES CREATIVE SYSTEM</div>
         <h2>ایده‌ات را به تصویر تبدیل کن</h2>
-        <p>محیط اولیهٔ موتور تصویر YES. رابط و API آماده‌سازی شده‌اند؛ اتصال مدل هنوز انجام نشده است.</p>
+        <p>نسخهٔ پایه برای تولید یک تصویر ۵۱۲×۵۱۲ در هر درخواست طراحی شده است.</p>
       </section>
-
       <section className="workspace">
         <div className="card">
           <h3>ساخت تصویر جدید</h3>
@@ -61,7 +86,7 @@ export default function HomePage() {
               value={prompt}
               onChange={(event) => setPrompt(event.target.value)}
               placeholder="مثلاً: یک منظرهٔ آرام کوهستانی هنگام طلوع آفتاب..."
-              maxLength={2000}
+              maxLength={1200}
             />
           </div>
           <div className="field">
@@ -73,25 +98,29 @@ export default function HomePage() {
               <option value="photographic">واقع‌گرایانه</option>
             </select>
           </div>
-          <button className="primary" onClick={submitPrompt} disabled={busy}>
-            {busy ? "در حال بررسی درخواست..." : "ارسال درخواست آزمایشی"}
+          <button className="primary" onClick={submitPrompt} disabled={busy || !health?.generationEnabled}>
+            {busy ? "در حال تولید تصویر..." : "تولید تصویر"}
           </button>
-          <p className="notice">وضوح هدف نسخهٔ اولیه: ۵۱۲×۵۱۲ · هر درخواست: یک تصویر. تا زمان اتصال مدل، تصویری ساخته نمی‌شود.</p>
-          {message && <div className="result error" role="status">{message}</div>}
+          <p className="notice">مدل پایهٔ پیشنهادی: segmind/tiny-sd · وضوح: ۵۱۲×۵۱۲ · یک تصویر در هر درخواست.</p>
+          {status && <div className="result error" role="status">{status}</div>}
         </div>
-
         <div className="card">
           <h3>پیش‌نمایش خروجی</h3>
           <div className="preview">
-            <div>
-              <div className="preview-icon">✧</div>
-              <h4>هنوز تصویری تولید نشده</h4>
-              <p>پس از اتصال و آزمایش مدل واقعی، خروجی تصویر در این قسمت نمایش داده می‌شود.</p>
-            </div>
+            {imageUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={imageUrl} alt="تصویر تولیدشده توسط YES Image Engine" style={{ width: "100%", height: "auto", borderRadius: 12 }} />
+            ) : (
+              <div>
+                <div className="preview-icon">✧</div>
+                <h4>هنوز تصویری تولید نشده</h4>
+                <p>{health?.note ?? "وضعیت موتور در حال بررسی است."}</p>
+              </div>
+            )}
           </div>
         </div>
       </section>
-      <footer className="footer">YES Image Engine · نسخهٔ پایه · فقط GitHub و Vercel</footer>
+      <footer className="footer">YES Image Engine · Vercel + Hugging Face ZeroGPU</footer>
     </main>
   );
 }
