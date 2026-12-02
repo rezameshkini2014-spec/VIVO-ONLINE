@@ -1,18 +1,22 @@
 {
-  "name": "vivo-android-wrapper",
-  "version": "1.0.0",
+  "name": "yes-image-engine",
+  "version": "0.1.0",
   "private": true,
-  "description": "Android wrapper for VIVO social network",
   "scripts": {
-    "android:sync": "cap sync android",
-    "android:open": "cap open android",
-    "android:build": "npx cap sync android && cd android && ./gradlew --no-daemon assembleDebug"
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@capacitor/android": "^7.4.3",
-    "@capacitor/core": "^7.4.3"
+    "next": "15.1.4",
+    "react": "19.0.0",
+    "react-dom": "19.0.0"
   },
   "devDependencies": {
-    "@capacitor/cli": "^7.4.3"
+    "@types/node": "^22.10.5",
+    "@types/react": "^19.0.3",
+    "@types/react-dom": "^19.0.2",
+    "typescript": "^5.7.2"
   }
 }
