@@ -6,24 +6,44 @@ type Health = {
   integrationConfigured: boolean;
   generationEnabled: boolean;
   note: string;
+  configuration?: { spaceUrlConfigured: boolean; accessTokenConfigured: boolean };
 };
+
+const styles = [
+  { value: "natural", label: "طبیعی" },
+  { value: "illustration", label: "تصویرسازی" },
+  { value: "digital-art", label: "هنر دیجیتال" },
+  { value: "photographic", label: "واقع‌گرایانه" },
+];
 
 export default function HomePage() {
   const [prompt, setPrompt] = useState("");
   const [style, setStyle] = useState("natural");
+  const [seed, setSeed] = useState("");
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState("در حال بررسی اتصال...");
+  const [status, setStatus] = useState("در حال بررسی تنظیمات اتصال...");
   const [health, setHealth] = useState<Health | null>(null);
   const [imageUrl, setImageUrl] = useState("");
+  const [generatedAt, setGeneratedAt] = useState("");
 
   useEffect(() => {
+    let active = true;
     fetch("/api/health", { cache: "no-store" })
-      .then((response) => response.json())
-      .then((data: Health) => {
-        setHealth(data);
-        setStatus(data.integrationConfigured ? "اتصال پیکربندی شده" : "در انتظار اتصال موتور GPU");
+      .then(async (response) => {
+        if (!response.ok) throw new Error("health");
+        return response.json() as Promise<Health>;
       })
-      .catch(() => setStatus("وضعیت اتصال قابل دریافت نیست"));
+      .then((data) => {
+        if (!active) return;
+        setHealth(data);
+        setStatus(data.generationEnabled
+          ? "تنظیمات اتصال ثبت شده‌اند؛ دسترس‌پذیری GPU هنگام درخواست بررسی می‌شود."
+          : "برای فعال‌شدن تولید تصویر، اتصال امن موتور GPU باید تکمیل شود.");
+      })
+      .catch(() => {
+        if (active) setStatus("وضعیت سرویس قابل دریافت نیست.");
+      });
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
@@ -33,100 +53,185 @@ export default function HomePage() {
   }, [imageUrl]);
 
   async function submitPrompt() {
-    setStatus("");
+    if (busy) return;
     if (!health?.generationEnabled) {
-      setStatus("موتور GPU هنوز به این پروژه متصل نشده است.");
+      setStatus("اتصال موتور GPU هنوز پیکربندی نشده است.");
       return;
     }
-    if (prompt.trim().length < 3) {
-      setStatus("لطفاً توضیح تصویر را کامل‌تر بنویس.");
+    const cleanPrompt = prompt.trim();
+    if (cleanPrompt.length < 3) {
+      setStatus("توضیح تصویر باید حداقل ۳ نویسه داشته باشد.");
       return;
     }
+    const numericSeed = seed.trim() === "" ? -1 : Number(seed);
+    if (numericSeed !== -1 && (!Number.isSafeInteger(numericSeed) || numericSeed < 0 || numericSeed > 2147483647)) {
+      setStatus("Seed باید یک عدد صحیح بین ۰ تا ۲٬۱۴۷٬۴۸۳٬۶۴۷ باشد.");
+      return;
+    }
+
     setBusy(true);
+    setStatus("درخواست به صف موتور تصویر ارسال شد...");
     setImageUrl("");
+    setGeneratedAt("");
     try {
       const response = await fetch("/api/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: prompt.trim(), style, width: 512, height: 512 }),
+        body: JSON.stringify({
+          prompt: cleanPrompt,
+          style,
+          seed: numericSeed,
+          width: 512,
+          height: 512,
+        }),
       });
       if (!response.ok) {
-        const data = await response.json() as { message?: string };
-        setStatus(data.message ?? "درخواست تولید تصویر ناموفق بود.");
+        const data = await response.json().catch(() => ({})) as { message?: string };
+        setStatus(data.message ?? "تولید تصویر ناموفق بود. دوباره تلاش کن.");
         return;
       }
       const blob = await response.blob();
+      if (!blob.type.startsWith("image/") || blob.size === 0) {
+        setStatus("پاسخ موتور، فایل تصویر معتبر نبود.");
+        return;
+      }
       setImageUrl(URL.createObjectURL(blob));
+      setGeneratedAt(new Date().toLocaleString("fa-IR"));
       setStatus("تصویر با موفقیت تولید شد.");
     } catch {
-      setStatus("ارتباط با موتور برقرار نشد. دوباره تلاش کن.");
+      setStatus("ارتباط با موتور برقرار نشد. وضعیت صف یا اتصال را بررسی کن.");
     } finally {
       setBusy(false);
     }
+  }
+
+  function downloadImage() {
+    if (!imageUrl) return;
+    const link = document.createElement("a");
+    link.href = imageUrl;
+    link.download = "yes-image.png";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   }
 
   return (
     <main className="shell">
       <header className="topbar">
         <div className="brand">
-          <div className="logo">YES</div>
+          <div className="logo" aria-hidden="true">YES</div>
           <div>
             <h1>YES Image Engine</h1>
-            <p>موتور مستقل تولید تصویر YES</p>
+            <p>موتور تولید تصویر خانوادهٔ YES</p>
           </div>
         </div>
-        <span className="status">{health?.generationEnabled ? "موتور متصل" : "در انتظار اتصال"}</span>
+        <span className={health?.generationEnabled ? "status configured" : "status"}>
+          {health?.generationEnabled ? "تنظیمات ثبت‌شده" : "اتصال تکمیل نشده"}
+        </span>
       </header>
+
       <section className="hero">
         <div className="eyebrow">YES CREATIVE SYSTEM</div>
         <h2>ایده‌ات را به تصویر تبدیل کن</h2>
-        <p>نسخهٔ پایه برای تولید یک تصویر ۵۱۲×۵۱۲ در هر درخواست طراحی شده است.</p>
+        <p>توضیح تصویر را بنویس، سبک دلخواهت را انتخاب کن و خروجی را دریافت کن.</p>
       </section>
+
       <section className="workspace">
         <div className="card">
-          <h3>ساخت تصویر جدید</h3>
+          <div className="section-heading">
+            <div>
+              <span className="section-kicker">IMAGE GENERATOR</span>
+              <h3>ساخت تصویر جدید</h3>
+            </div>
+            <span className="size-chip">۵۱۲ × ۵۱۲</span>
+          </div>
+
           <div className="field">
-            <label className="field-label" htmlFor="prompt">توضیح تصویر</label>
+            <div className="label-line">
+              <label className="field-label" htmlFor="prompt">توضیح تصویر</label>
+              <span className="counter">{prompt.length.toLocaleString("fa-IR")} / ۱۲۰۰</span>
+            </div>
             <textarea
               id="prompt"
+              dir="auto"
               value={prompt}
-              onChange={(event) => setPrompt(event.target.value)}
-              placeholder="مثلاً: یک منظرهٔ آرام کوهستانی هنگام طلوع آفتاب..."
+              onChange={(event) => setPrompt(event.target.value.slice(0, 1200))}
+              placeholder="مثلاً: یک کتابخانهٔ مدرن و آرام، نور گرم عصرگاهی، جزئیات دقیق و ترکیب‌بندی متعادل..."
               maxLength={1200}
+              aria-describedby="prompt-help"
             />
+            <p id="prompt-help" className="field-help">سوژه، محیط، نورپردازی و حال‌وهوای تصویر را با جزئیات توصیف کن.</p>
           </div>
+
           <div className="field">
             <label className="field-label" htmlFor="style">سبک تصویر</label>
             <select id="style" value={style} onChange={(event) => setStyle(event.target.value)}>
-              <option value="natural">طبیعی</option>
-              <option value="illustration">تصویرسازی</option>
-              <option value="digital-art">هنر دیجیتال</option>
-              <option value="photographic">واقع‌گرایانه</option>
+              {styles.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
             </select>
           </div>
+
+          <details className="advanced">
+            <summary>تنظیمات پیشرفته</summary>
+            <div className="field seed-field">
+              <label className="field-label" htmlFor="seed">Seed ثابت (اختیاری)</label>
+              <input
+                id="seed"
+                type="number"
+                min="0"
+                max="2147483647"
+                step="1"
+                value={seed}
+                onChange={(event) => setSeed(event.target.value)}
+                placeholder="خالی = انتخاب تصادفی"
+              />
+              <p className="field-help">برای آزمایش تکرارپذیری، یک عدد ثابت وارد کن. با تغییر Seed، خروجی می‌تواند متفاوت شود.</p>
+            </div>
+          </details>
+
           <button className="primary" onClick={submitPrompt} disabled={busy || !health?.generationEnabled}>
-            {busy ? "در حال تولید تصویر..." : "تولید تصویر"}
+            {busy ? <><span className="spinner" aria-hidden="true" /> در حال پردازش...</> : "تولید تصویر"}
           </button>
-          <p className="notice">مدل پایهٔ پیشنهادی: segmind/tiny-sd · وضوح: ۵۱۲×۵۱۲ · یک تصویر در هر درخواست.</p>
-          {status && <div className={status.includes("موفقیت") ? "result success" : "result error"} role="status">{status}</div>}
+
+          <div className="status-message" role="status" aria-live="polite">{status}</div>
+          <p className="notice">مدل پایه: segmind/tiny-sd · یک تصویر در هر درخواست · وضوح ثابت ۵۱۲×۵۱۲</p>
         </div>
-        <div className="card">
-          <h3>پیش‌نمایش خروجی</h3>
-          <div className="preview">
+
+        <div className="card output-card">
+          <div className="section-heading">
+            <div>
+              <span className="section-kicker">YOUR RESULT</span>
+              <h3>پیش‌نمایش خروجی</h3>
+            </div>
+            {imageUrl && <span className="result-dot">آماده</span>}
+          </div>
+          <div className={imageUrl ? "preview has-image" : "preview"}>
             {imageUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={imageUrl} alt="تصویر تولیدشده توسط YES Image Engine" style={{ width: "100%", height: "auto", borderRadius: 12 }} />
+              <img src={imageUrl} alt="تصویر تولیدشده توسط YES Image Engine" />
             ) : (
-              <div>
-                <div className="preview-icon">✧</div>
-                <h4>هنوز تصویری تولید نشده</h4>
+              <div className="empty-state">
+                <div className="preview-icon" aria-hidden="true">✧</div>
+                <h4>تصویرت اینجا نمایش داده می‌شود</h4>
                 <p>{health?.note ?? "وضعیت موتور در حال بررسی است."}</p>
               </div>
             )}
           </div>
+          {imageUrl && (
+            <div className="result-actions">
+              <button className="secondary" onClick={downloadImage}>دریافت تصویر</button>
+              <span className="generated-at">{generatedAt}</span>
+            </div>
+          )}
         </div>
       </section>
-      <footer className="footer">YES Image Engine · Vercel + Hugging Face ZeroGPU</footer>
+
+      <section className="info-strip">
+        <div><strong>حریم خصوصی</strong><span>کلید دسترسی فقط سمت سرور نگهداری می‌شود.</span></div>
+        <div><strong>پردازش ابری</strong><span>مدل روی زیرساخت GPU اجرا می‌شود.</span></div>
+        <div><strong>نسخهٔ پایه</strong><span>خروجی آزمایشی با وضوح ثابت ۵۱۲×۵۱۲.</span></div>
+      </section>
+
+      <footer className="footer">YES Image Engine <span>·</span> Vercel + Hugging Face ZeroGPU</footer>
     </main>
   );
 }
