@@ -12,7 +12,9 @@ type GenerateRequest = {
 };
 
 const allowedStyles = new Set(["natural", "illustration", "digital-art", "photographic"]);
+const allowedImageTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
 const MAX_PROMPT_LENGTH = 1200;
+const MAX_IMAGE_BYTES = 4_000_000;
 
 function jsonError(error: string, message: string, status: number) {
   return NextResponse.json({ error, message }, { status });
@@ -23,7 +25,15 @@ function getSpaceBaseUrl() {
   if (!raw) return null;
   try {
     const url = new URL(raw);
-    if (url.protocol !== "https:" || !url.hostname.endsWith(".hf.space")) return null;
+    if (
+      url.protocol !== "https:" ||
+      !url.hostname.endsWith(".hf.space") ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      (url.pathname !== "/" && url.pathname !== "")
+    ) return null;
     return url;
   } catch {
     return null;
@@ -59,7 +69,7 @@ function safeImageUrl(value: unknown, base: URL): URL | null {
       url.hostname === base.hostname ||
       url.hostname.endsWith(".hf.space") ||
       url.hostname.endsWith(".huggingface.co");
-    if (url.protocol !== "https:" || !allowedHost) return null;
+    if (url.protocol !== "https:" || !allowedHost || url.username || url.password) return null;
     return url;
   } catch {
     return null;
@@ -111,7 +121,8 @@ export async function POST(request: Request) {
       cache: "no-store",
     });
     if (!startResponse.ok) {
-      return jsonError("INFERENCE_START_FAILED", "فضای پردازش تصویر درخواست را نپذیرفت.", 502);
+      const status = startResponse.status === 429 || startResponse.status === 503 ? 503 : 502;
+      return jsonError("INFERENCE_START_FAILED", "فضای پردازش تصویر درخواست را نپذیرفت یا سهمیه/صف آن در دسترس نیست.", status);
     }
 
     const startData = (await startResponse.json()) as { event_id?: string };
@@ -156,9 +167,10 @@ export async function POST(request: Request) {
       return jsonError("IMAGE_FETCH_FAILED", "دریافت فایل تصویر از Space ناموفق بود.", 502);
     }
 
-    const contentType = imageResponse.headers.get("content-type") ?? "image/png";
-    if (!contentType.startsWith("image/")) {
-      return jsonError("INVALID_IMAGE_TYPE", "فایل دریافتی تصویر معتبر نیست.", 502);
+    const contentType = imageResponse.headers.get("content-type")?.split(";")[0] ?? "image/png";
+    const contentLength = Number(imageResponse.headers.get("content-length") ?? 0);
+    if (!allowedImageTypes.has(contentType) || (contentLength && contentLength > MAX_IMAGE_BYTES)) {
+      return jsonError("INVALID_IMAGE_TYPE", "فایل دریافتی تصویر معتبر یا در محدودهٔ اندازهٔ مجاز نیست.", 502);
     }
 
     return new Response(imageResponse.body, {

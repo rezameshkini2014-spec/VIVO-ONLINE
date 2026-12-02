@@ -24,7 +24,6 @@ STYLE_PREFIXES = {
 pipe = DiffusionPipeline.from_pretrained(
     MODEL_ID,
     torch_dtype=torch.float16,
-    use_safetensors=True,
 )
 pipe.to(DEVICE)
 
