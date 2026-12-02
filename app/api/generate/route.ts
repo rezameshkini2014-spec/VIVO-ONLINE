@@ -11,16 +11,25 @@ type GenerateRequest = {
   seed?: unknown;
 };
 
+type SseResult = { event: string | null; payload: unknown };
+
 const allowedStyles = new Set(["natural", "illustration", "digital-art", "photographic"]);
 const allowedImageTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
 const MAX_PROMPT_LENGTH = 1200;
+const MAX_REQUEST_BYTES = 16_384;
 const MAX_IMAGE_BYTES = 4_000_000;
 
 function jsonError(error: string, message: string, status: number) {
-  return NextResponse.json({ error, message }, { status });
+  return NextResponse.json(
+    { error, message },
+    {
+      status,
+      headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
+    },
+  );
 }
 
-function getSpaceBaseUrl() {
+function getSpaceBaseUrl(): URL | null {
   const raw = process.env.HF_SPACE_URL;
   if (!raw) return null;
   try {
@@ -40,23 +49,36 @@ function getSpaceBaseUrl() {
   }
 }
 
-function extractSsePayload(sse: string): unknown {
-  const blocks = sse.split(/\r?\n\r?\n/).reverse();
+function extractSseResult(sse: string): SseResult | null {
+  const blocks = sse.split(/\r?\n\r?\n/);
   for (const block of blocks) {
-    const line = block.split(/\r?\n/).find((item) => item.startsWith("data:"));
-    if (!line) continue;
-    const raw = line.slice(5).trim();
+    const lines = block.split(/\r?\n/);
+    const eventLine = lines.find((line) => line.startsWith("event:"));
+    const dataLines = lines.filter((line) => line.startsWith("data:"));
+    if (!dataLines.length) continue;
+    const event = eventLine?.slice(6).trim() ?? null;
+    const raw = dataLines.map((line) => line.slice(5).trim()).join("\n");
     if (!raw || raw === "[DONE]") continue;
     try {
-      const parsed = JSON.parse(raw) as unknown;
-      if (Array.isArray(parsed)) return parsed;
-      if (parsed && typeof parsed === "object" && "data" in parsed) {
-        const data = (parsed as { data?: unknown }).data;
-        if (Array.isArray(data)) return data;
-      }
+      return { event, payload: JSON.parse(raw) as unknown };
     } catch {
-      continue;
+      return { event, payload: raw };
     }
+  }
+  return null;
+}
+
+function firstImageValue(payload: unknown): unknown {
+  let data = payload;
+  if (data && typeof data === "object" && !Array.isArray(data) && "data" in data) {
+    data = (data as { data?: unknown }).data;
+  }
+  if (!Array.isArray(data) || data.length === 0) return null;
+  const first: unknown = data[0];
+  if (typeof first === "string") return first;
+  if (first && typeof first === "object") {
+    if ("url" in first) return (first as { url?: unknown }).url;
+    if ("path" in first) return (first as { path?: unknown }).path;
   }
   return null;
 }
@@ -65,15 +87,47 @@ function safeImageUrl(value: unknown, base: URL): URL | null {
   if (typeof value !== "string" || !value) return null;
   try {
     const url = new URL(value, base);
-    const allowedHost =
-      url.hostname === base.hostname ||
-      url.hostname.endsWith(".hf.space") ||
-      url.hostname.endsWith(".huggingface.co");
-    if (url.protocol !== "https:" || !allowedHost || url.username || url.password) return null;
+    // Gradio's file output should remain on the configured Space origin.
+    if (
+      url.protocol !== "https:" ||
+      url.origin !== base.origin ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    ) return null;
     return url;
   } catch {
     return null;
   }
+}
+
+async function readLimitedBody(response: Response, maxBytes: number): Promise<Uint8Array | null> {
+  if (!response.body) return null;
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const output = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    output.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return output;
 }
 
 export async function POST(request: Request) {
@@ -83,9 +137,22 @@ export async function POST(request: Request) {
     return jsonError("ENGINE_NOT_CONFIGURED", "اتصال امن به موتور GPU هنوز پیکربندی نشده است.", 503);
   }
 
+  const declaredLength = Number(request.headers.get("content-length") ?? 0);
+  if (declaredLength > MAX_REQUEST_BYTES) {
+    return jsonError("REQUEST_TOO_LARGE", "حجم درخواست بیش از حد مجاز است.", 413);
+  }
+
   let body: GenerateRequest;
   try {
-    body = (await request.json()) as GenerateRequest;
+    const rawBody = await request.text();
+    if (new TextEncoder().encode(rawBody).byteLength > MAX_REQUEST_BYTES) {
+      return jsonError("REQUEST_TOO_LARGE", "حجم درخواست بیش از حد مجاز است.", 413);
+    }
+    const parsed: unknown = JSON.parse(rawBody);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return jsonError("INVALID_JSON", "ساختار درخواست معتبر نیست.", 400);
+    }
+    body = parsed as GenerateRequest;
   } catch {
     return jsonError("INVALID_JSON", "درخواست ارسالی معتبر نیست.", 400);
   }
@@ -105,7 +172,9 @@ export async function POST(request: Request) {
   const style = typeof body.style === "string" && allowedStyles.has(body.style)
     ? body.style
     : "natural";
-  const seed = Number.isInteger(body.seed) && Number(body.seed) >= 0 ? Number(body.seed) : -1;
+  const seed = Number.isInteger(body.seed) && Number(body.seed) >= 0 && Number(body.seed) <= 2_147_483_647
+    ? Number(body.seed)
+    : -1;
   const authHeaders = {
     Authorization: `Bearer ${hfToken}`,
     "Content-Type": "application/json",
@@ -117,16 +186,16 @@ export async function POST(request: Request) {
       method: "POST",
       headers: authHeaders,
       body: JSON.stringify({ data: [prompt, style, seed] }),
-      signal: AbortSignal.timeout(180_000),
+      signal: AbortSignal.timeout(45_000),
       cache: "no-store",
     });
     if (!startResponse.ok) {
       const status = startResponse.status === 429 || startResponse.status === 503 ? 503 : 502;
-      return jsonError("INFERENCE_START_FAILED", "فضای پردازش تصویر درخواست را نپذیرفت یا سهمیه/صف آن در دسترس نیست.", status);
+      return jsonError("INFERENCE_START_FAILED", "فضای پردازش تصویر درخواست را نپذیرفت یا صف آن در دسترس نیست.", status);
     }
 
-    const startData = (await startResponse.json()) as { event_id?: string };
-    if (!startData.event_id || typeof startData.event_id !== "string") {
+    const startData = (await startResponse.json()) as { event_id?: unknown };
+    if (typeof startData.event_id !== "string" || !startData.event_id || startData.event_id.length > 200) {
       return jsonError("INVALID_INFERENCE_RESPONSE", "پاسخ موتور پردازش معتبر نبود.", 502);
     }
 
@@ -134,7 +203,7 @@ export async function POST(request: Request) {
       new URL(`/gradio_api/call/generate/${encodeURIComponent(startData.event_id)}`, spaceBase),
       {
         headers: { Authorization: `Bearer ${hfToken}`, Accept: "text/event-stream" },
-        signal: AbortSignal.timeout(210_000),
+        signal: AbortSignal.timeout(180_000),
         cache: "no-store",
       },
     );
@@ -142,20 +211,14 @@ export async function POST(request: Request) {
       return jsonError("INFERENCE_RESULT_FAILED", "دریافت نتیجه از موتور تصویر ناموفق بود.", 502);
     }
 
-    const payload = extractSsePayload(await resultResponse.text());
-    const first = Array.isArray(payload) ? payload[0] : null;
-    const imageValue =
-      typeof first === "string"
-        ? first
-        : first && typeof first === "object" && "url" in first
-          ? (first as { url?: unknown }).url
-          : first && typeof first === "object" && "path" in first
-            ? (first as { path?: unknown }).path
-            : null;
+    const sse = extractSseResult(await resultResponse.text());
+    if (!sse || sse.event === "error") {
+      return jsonError("INFERENCE_FAILED", "موتور نتوانست تصویر را تولید کند؛ کمی بعد دوباره تلاش کن.", 502);
+    }
 
-    const imageUrl = safeImageUrl(imageValue, spaceBase);
+    const imageUrl = safeImageUrl(firstImageValue(sse.payload), spaceBase);
     if (!imageUrl) {
-      return jsonError("IMAGE_NOT_FOUND", "نشانی تصویر قابل‌اعتماد در پاسخ موتور پیدا نشد.", 502);
+      return jsonError("IMAGE_NOT_FOUND", "نشانی تصویر معتبر در پاسخ موتور پیدا نشد.", 502);
     }
 
     const imageResponse = await fetch(imageUrl, {
@@ -167,19 +230,28 @@ export async function POST(request: Request) {
       return jsonError("IMAGE_FETCH_FAILED", "دریافت فایل تصویر از Space ناموفق بود.", 502);
     }
 
-    const contentType = imageResponse.headers.get("content-type")?.split(";")[0] ?? "image/png";
-    const contentLength = Number(imageResponse.headers.get("content-length") ?? 0);
-    if (!allowedImageTypes.has(contentType) || (contentLength && contentLength > MAX_IMAGE_BYTES)) {
-      return jsonError("INVALID_IMAGE_TYPE", "فایل دریافتی تصویر معتبر یا در محدودهٔ اندازهٔ مجاز نیست.", 502);
+    const contentType = imageResponse.headers.get("content-type")?.split(";")[0].trim().toLowerCase() ?? "";
+    if (!allowedImageTypes.has(contentType)) {
+      return jsonError("INVALID_IMAGE_TYPE", "فایل دریافتی از نوع تصویر پشتیبانی‌شده نیست.", 502);
+    }
+    const declaredImageLength = Number(imageResponse.headers.get("content-length") ?? 0);
+    if (declaredImageLength > MAX_IMAGE_BYTES) {
+      return jsonError("IMAGE_TOO_LARGE", "حجم تصویر تولیدشده از حد مجاز بیشتر است.", 502);
+    }
+    const imageBytes = await readLimitedBody(imageResponse, MAX_IMAGE_BYTES);
+    if (!imageBytes?.byteLength) {
+      return jsonError("IMAGE_TOO_LARGE", "تصویر خالی است یا حجم آن از حد مجاز بیشتر شده است.", 502);
     }
 
-    return new Response(imageResponse.body, {
+    const extension = contentType === "image/jpeg" ? "jpg" : contentType === "image/webp" ? "webp" : "png";
+    return new Response(imageBytes, {
       status: 200,
       headers: {
         "Content-Type": contentType,
+        "Content-Length": String(imageBytes.byteLength),
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
-        "Content-Disposition": 'inline; filename="yes-image.png"',
+        "Content-Disposition": `inline; filename="yes-image.${extension}"`,
       },
     });
   } catch (error) {
